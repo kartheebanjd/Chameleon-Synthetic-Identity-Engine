@@ -18,5 +18,14 @@
   },
   "dependencies": {
     "@chameleon/schemas": "^1.0.0"
+  },
+  "manifest": {
+    "permissions": [
+      "storage",
+      "alarms"
+    ],
+    "host_permissions": [
+      "http://localhost:3000/*"
+    ]
   }
 }

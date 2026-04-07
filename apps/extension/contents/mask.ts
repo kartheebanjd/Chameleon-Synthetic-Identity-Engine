@@ -7,64 +7,22 @@ export const config: PlasmoCSConfig = {
   world: "MAIN"
 };
 
-const mockPersona: Persona = {
-  userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-  platform: "Win32",
-  screenWidth: 3840,
-  screenHeight: 2160,
-  hardwareConcurrency: 16,
-  deviceMemory: 32,
-  enableCanvasNoise: true
-};
-
 function overrideProperties(persona: Persona) {
   try {
-    // Override navigator.userAgent
-    Object.defineProperty(navigator, "userAgent", {
-      get: () => persona.userAgent,
-      configurable: true,
-      enumerable: true
-    });
-
-    // Override navigator.platform
-    Object.defineProperty(navigator, "platform", {
-      get: () => persona.platform,
-      configurable: true,
-      enumerable: true
-    });
-
-    // Override navigator.hardwareConcurrency 
-    Object.defineProperty(navigator, "hardwareConcurrency", {
-      get: () => persona.hardwareConcurrency,
-      configurable: true,
-      enumerable: true
-    });
-
-    // Override navigator.deviceMemory
-    Object.defineProperty(navigator, "deviceMemory", {
-      get: () => persona.deviceMemory,
-      configurable: true,
-      enumerable: true
-    });
-
-    // Override screen dimensions safely
-    Object.defineProperty(screen, "width", {
-      get: () => persona.screenWidth,
-      configurable: true,
-      enumerable: true
-    });
+    Object.defineProperty(navigator, "userAgent", { get: () => persona.userAgent, configurable: true, enumerable: true });
+    Object.defineProperty(navigator, "platform", { get: () => persona.platform, configurable: true, enumerable: true });
+    Object.defineProperty(navigator, "hardwareConcurrency", { get: () => persona.hardwareConcurrency, configurable: true, enumerable: true });
+    Object.defineProperty(navigator, "deviceMemory", { get: () => persona.deviceMemory, configurable: true, enumerable: true });
     
-    Object.defineProperty(screen, "height", {
-      get: () => persona.screenHeight,
-      configurable: true,
-      enumerable: true
-    });
+    Object.defineProperty(screen, "width", { get: () => persona.screenWidth, configurable: true, enumerable: true });
+    Object.defineProperty(screen, "height", { get: () => persona.screenHeight, configurable: true, enumerable: true });
 
-    // Inject canvas poisoning if enabled
-    if (persona.enableCanvasNoise) {
-      injectCanvasNoise();
-    }
+    if (persona.enableCanvasNoise) injectCanvasNoise();
+    if (persona.enableWebGLNoise) injectWebGLNoise(persona);
+    if (persona.enableAudioNoise) injectAudioNoise();
     
+    // eslint-disable-next-line no-console
+    console.debug("Chameleon fingerprint masks successfully injected into context.");
   } catch (err) {
     console.error("Chameleon: Failed to override properties", err);
   }
@@ -74,49 +32,94 @@ function injectCanvasNoise() {
   const originalToDataURL = HTMLCanvasElement.prototype.toDataURL;
   const originalGetImageData = CanvasRenderingContext2D.prototype.getImageData;
 
-  // This defeats tracking hashing algorithms because trackers sum up the RGB values
-  // of all pixels in the canvas and hash them (e.g. using MurmurHash) to create a unique tracker ID. 
-  // By systematically perturbing a single pixel by 1 RGB value, the resulting image visually  
-  // looks identical to the human eye, but computes a vastly different cryptographic hash, 
-  // masking the user's true device signature.
-  
   CanvasRenderingContext2D.prototype.getImageData = function(x, y, w, h, settings) {
-    // @ts-ignore - apply args robustly
+    // @ts-ignore
     const imageData = originalGetImageData.call(this, x, y, w, h, settings);
     if (imageData && imageData.data && imageData.data.length > 0) {
-      // Perturb the Red channel of the very first pixel
       imageData.data[0] = (imageData.data[0] + 1) % 256; 
     }
     return imageData;
   };
 
   HTMLCanvasElement.prototype.toDataURL = function(...args) {
-    // To not corrupt the visible on-screen canvas, we clone it to an off-screen canvas,
-    // apply the noise there, and serialize the off-screen canvas.
     const duplicateCanvas = document.createElement("canvas");
     duplicateCanvas.width = this.width;
     duplicateCanvas.height = this.height;
     
     const ctx = duplicateCanvas.getContext("2d");
     if (ctx) {
-      // Draw the original canvas onto the duplicate
       ctx.drawImage(this, 0, 0);
-      
-      // Use original function to bypass the hook to avoid recursion, though our hook is actually above
       const imageData = originalGetImageData.call(ctx, 0, 0, duplicateCanvas.width, duplicateCanvas.height);
       if (imageData && imageData.data && imageData.data.length > 0) {
          imageData.data[0] = (imageData.data[0] + 1) % 256;
          ctx.putImageData(imageData, 0, 0);
       }
-      
       // @ts-ignore
       return originalToDataURL.apply(duplicateCanvas, args);
     }
-
     // @ts-ignore
     return originalToDataURL.apply(this, args);
   };
 }
 
-// Execute chameleon routines
-overrideProperties(mockPersona);
+function injectWebGLNoise(persona: Persona) {
+  if (typeof WebGLRenderingContext === "undefined") return;
+
+  const originalGetParameter = WebGLRenderingContext.prototype.getParameter;
+  // @ts-ignore
+  const getParameterOverride = function(parameter) {
+    // UNMASKED_VENDOR_WEBGL = 37445 (0x9245)
+    // UNMASKED_RENDERER_WEBGL = 37446 (0x9246)
+    if (parameter === 37445) return persona.webglVendor || "Google Inc.";
+    if (parameter === 37446) return persona.webglRenderer || "ANGLE (NVIDIA GeForce RTX 4090)";
+    // @ts-ignore
+    return originalGetParameter.call(this, parameter);
+  };
+  
+  WebGLRenderingContext.prototype.getParameter = getParameterOverride;
+  if (typeof WebGL2RenderingContext !== "undefined") {
+    WebGL2RenderingContext.prototype.getParameter = getParameterOverride;
+  }
+
+  const originalReadPixels = WebGLRenderingContext.prototype.readPixels;
+  // @ts-ignore
+  const readPixelsOverride = function(...args) {
+    // @ts-ignore
+    originalReadPixels.apply(this, args);
+    // WebGL readPixels puts result in the 7th argument `pixels` (index 6, an ArrayBufferView)
+    const pixels = args[6];
+    if (pixels && pixels.length > 0) {
+      // Detonate WebGL hash by modifying a single pixel's R channel
+      pixels[0] = (pixels[0] + 1) % 256;
+    }
+  };
+
+  WebGLRenderingContext.prototype.readPixels = readPixelsOverride;
+  if (typeof WebGL2RenderingContext !== "undefined") {
+    WebGL2RenderingContext.prototype.readPixels = readPixelsOverride;
+  }
+}
+
+function injectAudioNoise() {
+  if (typeof AudioBuffer === "undefined") return;
+
+  const originalGetChannelData = AudioBuffer.prototype.getChannelData;
+  AudioBuffer.prototype.getChannelData = function(channel) {
+    // @ts-ignore
+    const data = originalGetChannelData.call(this, channel);
+    if (data && data.length > 0) {
+      // Cryptographically destroy Audio fingerprinting without audible volume change
+      data[0] += 0.0000001;
+    }
+    return data;
+  };
+}
+
+let isInitialized = false;
+
+window.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CHAMELEON_PERSONA_PAYLOAD" && !isInitialized) {
+    isInitialized = true;
+    overrideProperties(event.data.payload as Persona);
+  }
+});
